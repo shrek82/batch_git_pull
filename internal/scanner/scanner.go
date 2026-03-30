@@ -3,6 +3,7 @@ package scanner
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // RepoInfo 存储仓库信息
@@ -14,6 +15,7 @@ type RepoInfo struct {
 
 // ScanChildDirs 扫描指定目录下的所有直接子目录
 // 检查每个子目录本身是否是 Git 仓库（不递归进入更深层）
+// 自动过滤隐藏目录（以.开头的目录）
 func ScanChildDirs(baseDir string) ([]RepoInfo, error) {
 	var repos []RepoInfo
 
@@ -30,6 +32,11 @@ func ScanChildDirs(baseDir string) ([]RepoInfo, error) {
 	}
 
 	for _, entry := range entries {
+		// 跳过隐藏目录（以.开头）
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+
 		if !entry.IsDir() {
 			continue
 		}
