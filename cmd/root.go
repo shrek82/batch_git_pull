@@ -3,20 +3,22 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"batch_git_pull/internal/scanner"
 	"batch_git_pull/internal/updater"
 	"batch_git_pull/internal/ui"
 	"batch_git_pull/pkg/models"
 
+	"batch_git_pull/internal/git"
 	"github.com/spf13/cobra"
 )
 
-// Colors 导入 UI 样式
-var Colors = ui.Colors
-
 var (
-	dir string
+	dir        string
+	maxRetries int
+	retryDelay int
+	noRetry    bool
 )
 
 var rootCmd = &cobra.Command{
@@ -35,6 +37,9 @@ func Execute() {
 
 func init() {
 	rootCmd.Flags().StringVarP(&dir, "dir", "d", ".", "要扫描的目录路径")
+	rootCmd.Flags().IntVarP(&maxRetries, "retries", "r", 3, "最大重试次数（仅网络错误）")
+	rootCmd.Flags().IntVarP(&retryDelay, "delay", "i", 2, "重试间隔（秒）")
+	rootCmd.Flags().BoolVarP(&noRetry, "no-retry", "n", false, "禁用重试")
 }
 
 func runBatchPull(cmd *cobra.Command, args []string) {
@@ -73,9 +78,31 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 
 	fmt.Println(ui.FormatSuccess(fmt.Sprintf("找到 %d 个 Git 仓库", len(gitRepos))))
 	if len(nonGitRepos) > 0 {
-		fmt.Println(Colors.Muted.Render(fmt.Sprintf("跳过 %d 个非 Git 目录", len(nonGitRepos))))
+		fmt.Println(ui.Colors.Muted.Render(fmt.Sprintf("跳过 %d 个非 Git 目录", len(nonGitRepos))))
+	}
+
+	// 显示重试配置
+	if noRetry {
+		fmt.Println(ui.Colors.Muted.Render("重试：已禁用"))
+	} else {
+		fmt.Println(ui.Colors.Muted.Render(fmt.Sprintf("重试：最多 %d 次，间隔 %d 秒", maxRetries, retryDelay)))
 	}
 	fmt.Println()
+
+	// 创建重试配置
+	var retryConfig *git.RetryConfig
+	if noRetry {
+		retryConfig = &git.RetryConfig{
+			MaxRetries:  1,
+			EnableRetry: false,
+		}
+	} else {
+		retryConfig = &git.RetryConfig{
+			MaxRetries:  maxRetries,
+			RetryDelay:  time.Duration(retryDelay) * time.Second,
+			EnableRetry: true,
+		}
+	}
 
 	// 创建更新器（实时输出每个仓库的报告）
 	total := len(gitRepos)
@@ -86,11 +113,14 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 		func(current, total int) {
 			// 进度回调
 		},
-		func(phase, repo, branch string) {
+		func(phase, repo, branch string, attempt int) {
 			// 只在分支变化时显示（避免重复显示同一分支）
 			if lastBranch != branch {
 				lastBranch = branch
 				fmt.Printf("  [%d/%d] %-20s → %s\n", current+1, total, ui.FormatRepoName(repo), ui.FormatBranch(branch))
+			} else if attempt > 1 {
+				// 显示重试状态
+				fmt.Printf("  %-20s   %s (尝试 %d/%d)\n", "", ui.FormatWarning("网络错误，重试中..."), attempt, maxRetries)
 			}
 		},
 		func(report models.RepoReport) {
@@ -102,6 +132,7 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 			// 实时显示单个仓库报告
 			fmt.Print(ui.BuildRepoReport(report))
 		},
+		updater.WithRetryConfig(retryConfig),
 	)
 
 	// 执行更新

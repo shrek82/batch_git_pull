@@ -7,22 +7,41 @@ import (
 
 // Updater 处理批量更新
 type Updater struct {
-	progress func(current, total int)
-	status   func(phase, repo, branch string)
-	report   func(report models.RepoReport) // 实时报告回调
+	progress    func(current, total int)
+	status      func(phase, repo, branch string, attempt int)
+	report      func(report models.RepoReport) // 实时报告回调
+	retryConfig *git.RetryConfig
+}
+
+// UpdaterOption 配置选项
+type UpdaterOption func(*Updater)
+
+// WithRetryConfig 设置重试配置
+func WithRetryConfig(config *git.RetryConfig) UpdaterOption {
+	return func(u *Updater) {
+		u.retryConfig = config
+	}
 }
 
 // NewUpdater 创建更新器
 func NewUpdater(
 	progressFn func(current, total int),
-	statusFn func(phase, repo, branch string),
+	statusFn func(phase, repo, branch string, attempt int),
 	reportFn func(report models.RepoReport),
+	opts ...UpdaterOption,
 ) *Updater {
-	return &Updater{
-		progress: progressFn,
-		status:   statusFn,
-		report:   reportFn,
+	u := &Updater{
+		progress:    progressFn,
+		status:      statusFn,
+		report:      reportFn,
+		retryConfig: git.DefaultRetryConfig(),
 	}
+
+	for _, opt := range opts {
+		opt(u)
+	}
+
+	return u
 }
 
 // UpdateRepo 更新单个仓库的所有本地分支
@@ -64,18 +83,36 @@ func (u *Updater) UpdateRepo(repoName, repoPath string) models.RepoReport {
 	// 依次更新每个分支
 	for _, branch := range branches {
 		if u.status != nil {
-			u.status("更新中", repoName, branch)
+			u.status("更新中", repoName, branch, 1)
 		}
 
-		output, err := repo.PullBranch(branch)
+		output, attempts, gitErr := repo.PullBranchWithRetry(branch, u.retryConfig)
+
+		// 更新状态显示（包含重试次数）
+		if u.status != nil && attempts > 1 {
+			u.status("重试完成", repoName, branch, attempts)
+		}
+
 		result := models.UpdateResult{
 			RepoName: repoName,
 			Branch:   branch,
-			Success:  err == nil,
+			Success:  gitErr == nil,
 			Output:   output,
 		}
-		if err != nil {
-			result.Error = err.Error()
+
+		if gitErr != nil {
+			result.Error = gitErr.Message
+			// 根据错误类型添加详细说明
+			switch gitErr.Type {
+			case git.ErrorTypeNoUpstream:
+				result.Error = "无上游远程分支（跳过）"
+			case git.ErrorTypeConflict:
+				result.Error = "合并冲突，需要手动处理"
+			case git.ErrorTypeNetwork:
+				result.Error = "网络错误（重试 " + string(rune(attempts)) + " 次后失败）"
+			default:
+				result.Error = gitErr.Message
+			}
 		}
 
 		// 获取最后一次提交信息
