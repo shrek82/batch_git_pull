@@ -270,6 +270,22 @@ func (r *Repo) PullBranch(branch string) (string, error) {
 	return output, nil
 }
 
+// GetRemoteURL 获取远程仓库地址
+func (r *Repo) GetRemoteURL() string {
+	cmd := exec.Command("git", "remote", "get-url", "origin")
+	cmd.Dir = r.Path
+	output, err := cmd.Output()
+	if err != nil {
+		return "-"
+	}
+	url := strings.TrimSpace(string(output))
+	// 缩短过长的 URL
+	if len(url) > 50 {
+		return url[:47] + "..."
+	}
+	return url
+}
+
 // GetPullSummary 获取 pull 后的更新摘要
 func (r *Repo) GetPullSummary(branch string) (string, error) {
 	// 获取最近的提交日志

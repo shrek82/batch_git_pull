@@ -7,3 +7,4 @@ bin/
 *.test
 *.out
 go.sum
+batch_git_pull

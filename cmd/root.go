@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"batch_git_pull/internal/scanner"
-	"batch_git_pull/internal/updater"
 	"batch_git_pull/internal/ui"
 	"batch_git_pull/pkg/models"
 
@@ -104,40 +103,167 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 		}
 	}
 
-	// 创建更新器（实时输出每个仓库的报告）
-	total := len(gitRepos)
-	current := 0
-	lastBranch := ""
-
-	up := updater.NewUpdater(
-		func(current, total int) {
-			// 进度回调
-		},
-		func(phase, repo, branch string, attempt int) {
-			// 只在分支变化时显示（避免重复显示同一分支）
-			if lastBranch != branch {
-				lastBranch = branch
-				fmt.Printf("  [%d/%d] %-20s → %s\n", current+1, total, ui.FormatRepoName(repo), ui.FormatBranch(branch))
-			} else if attempt > 1 {
-				// 显示重试状态
-				fmt.Printf("  %-20s   %s (尝试 %d/%d)\n", "", ui.FormatWarning("网络错误，重试中..."), attempt, maxRetries)
-			}
-		},
-		func(report models.RepoReport) {
-			current++
-			lastBranch = "" // 重置分支追踪
-			// 显示仓库报告标题
-			fmt.Printf("\n[%d/%d] ", current, total)
-			fmt.Println(ui.FormatInfo(fmt.Sprintf("完成仓库：%s", report.RepoName)))
-			// 实时显示单个仓库报告
-			fmt.Print(ui.BuildRepoReport(report))
-		},
-		updater.WithRetryConfig(retryConfig),
-	)
-
 	// 执行更新
-	summary := up.UpdateAll(gitRepos)
+	total := len(gitRepos)
+	summary := models.Summary{
+		TotalRepos: total,
+	}
+
+	for i, task := range gitRepos {
+		current := i + 1
+
+		// 显示项目头信息（包含远程地址）
+		repo := &git.Repo{Path: task.RepoPath}
+		remoteURL := repo.GetRemoteURL()
+
+		fmt.Println()
+		fmt.Println(ui.Colors.Header.Render(fmt.Sprintf("┌─ [%d/%d] %s ──────────────────────────────────────────────", current, total, task.RepoName)))
+		fmt.Println(ui.Colors.Muted.Render(fmt.Sprintf("│  远程：%s", remoteURL)))
+		fmt.Println(ui.Colors.Muted.Render("│"))
+		fmt.Println(ui.Colors.Muted.Render("│  分支进度:"))
+
+		// 更新该仓库
+		report := updateSingleRepo(task, repo, current, total, retryConfig)
+
+		// 更新统计
+		summary.RepoReports = append(summary.RepoReports, report)
+		if report.HasUncommitted {
+			summary.SkippedRepos++
+		} else {
+			summary.ProcessedRepos++
+		}
+		for _, result := range report.BranchResults {
+			summary.TotalBranches++
+			if result.Success {
+				summary.SuccessBranches++
+			} else {
+				summary.FailedBranches++
+			}
+		}
+
+		// 显示项目分割线
+		fmt.Println()
+	}
 
 	// 显示汇总
 	fmt.Println(ui.BuildSummary(summary))
+}
+
+// updateSingleRepo 更新单个仓库并显示进度
+func updateSingleRepo(task models.UpdateTask, repo *git.Repo, current, total int, retryConfig *git.RetryConfig) models.RepoReport {
+	report := models.RepoReport{
+		RepoName: task.RepoName,
+		RepoPath: task.RepoPath,
+	}
+
+	// 检查是否有未提交的修改
+	hasUncommitted, err := repo.HasUncommittedChanges()
+	if err != nil {
+		fmt.Printf("  %s 检查状态失败：%v\n", ui.FormatError("✗"), err)
+		report.BranchResults = append(report.BranchResults, models.UpdateResult{
+			Branch:  "unknown",
+			Success: false,
+			Error:   "检查状态失败：" + err.Error(),
+		})
+		return report
+	}
+
+	report.HasUncommitted = hasUncommitted
+	if hasUncommitted {
+		fmt.Printf("  %s 有未提交的修改，已跳过\n", ui.FormatWarning("⚠"))
+		fmt.Println(ui.Colors.Muted.Render("└" + "────────────────────────────────────────────────────────────────"))
+		return report
+	}
+
+	// 获取所有本地分支
+	branches, err := repo.GetLocalBranches()
+	if err != nil {
+		fmt.Printf("  %s 获取分支失败：%v\n", ui.FormatError("✗"), err)
+		report.BranchResults = append(report.BranchResults, models.UpdateResult{
+			Branch:  "unknown",
+			Success: false,
+			Error:   "获取分支失败：" + err.Error(),
+		})
+		fmt.Println(ui.Colors.Muted.Render("└" + "────────────────────────────────────────────────────────────────"))
+		return report
+	}
+
+	if len(branches) == 0 {
+		fmt.Println(ui.Colors.Muted.Render("│  (无本地分支)"))
+		fmt.Println(ui.Colors.Muted.Render("└" + "────────────────────────────────────────────────────────────────"))
+		return report
+	}
+
+	// 更新每个分支
+	for idx, branch := range branches {
+		prefix := "  ├─"
+		if idx == len(branches)-1 {
+			prefix = "  └─"
+		}
+
+		// 获取提交信息
+		lastCommit, _ := repo.GetLastCommit(branch)
+		commitInfo := ""
+		if lastCommit != nil {
+			timeStr := lastCommit.Time
+			if len(timeStr) > 16 {
+				timeStr = timeStr[:16]
+			}
+			subject := lastCommit.Subject
+			if len(subject) > 25 {
+				subject = subject[:22] + "..."
+			}
+			commitInfo = ui.Colors.Muted.Render(fmt.Sprintf("[%s] %s - %s", timeStr, lastCommit.Author, subject))
+		}
+
+		fmt.Printf("  %s %-22s", prefix, ui.FormatBranch(branch))
+
+		output, attempts, gitErr := repo.PullBranchWithRetry(branch, retryConfig)
+
+		if gitErr != nil {
+			// 失败
+			fmt.Printf(" %s\n", ui.FormatError("✗ "+gitErr.Message))
+			if commitInfo != "" {
+				fmt.Printf("     %s\n", commitInfo)
+			}
+		} else {
+			// 成功
+			var status string
+			if attempts > 1 {
+				status = ui.FormatSuccess(fmt.Sprintf("✓ 重试 %d 次", attempts))
+			} else if contains(output, "Already up to date") {
+				status = ui.Colors.Muted.Render("已是最新")
+			} else {
+				status = ui.FormatSuccess("✓ 已更新")
+			}
+			fmt.Printf(" %s\n", status)
+			if commitInfo != "" {
+				fmt.Printf("     %s\n", commitInfo)
+			}
+		}
+
+		report.BranchResults = append(report.BranchResults, models.UpdateResult{
+			RepoName: task.RepoName,
+			Branch:   branch,
+			Success:  gitErr == nil,
+			Output:   output,
+		})
+	}
+
+	fmt.Println(ui.Colors.Muted.Render("└" + "────────────────────────────────────────────────────────────────"))
+	return report
+}
+
+// contains 检查字符串是否包含子串
+func contains(s, substr string) bool {
+	return len(s) >= len(substr) && (s == substr || len(s) > len(substr) && findSubstring(s, substr))
+}
+
+func findSubstring(s, substr string) bool {
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
 }
