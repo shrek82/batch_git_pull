@@ -9,16 +9,19 @@ import (
 type Updater struct {
 	progress func(current, total int)
 	status   func(phase, repo, branch string)
+	report   func(report models.RepoReport) // 实时报告回调
 }
 
 // NewUpdater 创建更新器
 func NewUpdater(
 	progressFn func(current, total int),
 	statusFn func(phase, repo, branch string),
+	reportFn func(report models.RepoReport),
 ) *Updater {
 	return &Updater{
 		progress: progressFn,
 		status:   statusFn,
+		report:   reportFn,
 	}
 }
 
@@ -99,12 +102,18 @@ func (u *Updater) UpdateAll(repos []models.UpdateTask) models.Summary {
 	}
 
 	for i, task := range repos {
+		// 先更新当前仓库名，再显示进度
 		if u.progress != nil {
 			u.progress(i+1, len(repos))
 		}
 
 		report := u.UpdateRepo(task.RepoName, task.RepoPath)
 		summary.RepoReports = append(summary.RepoReports, report)
+
+		// 实时报告
+		if u.report != nil {
+			u.report(report)
+		}
 
 		if report.HasUncommitted {
 			summary.SkippedRepos++

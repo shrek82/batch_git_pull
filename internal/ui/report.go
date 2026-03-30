@@ -7,12 +7,110 @@ import (
 	"batch_git_pull/pkg/models"
 )
 
-// BuildSummary 构建简报输出（表格形式）
+// 表格列宽配置
+const (
+	colBranchWidth   = 18
+	colStatusWidth   = 10
+	colTimeWidth     = 20
+	colAuthorWidth   = 15
+	colSubjectWidth  = 30
+)
+
+// BuildRepoReport 构建单个仓库的报告
+func BuildRepoReport(report models.RepoReport) string {
+	var sb strings.Builder
+
+	// 仓库标题
+	sb.WriteString("\n")
+	sb.WriteString(Colors.Header.Render("┌ "))
+	sb.WriteString(FormatRepoName(report.RepoName))
+	sb.WriteString(Colors.Muted.Render(fmt.Sprintf(" (%s)", report.RepoPath)))
+	sb.WriteString(Colors.Header.Render(" ──────────────────────────────────────────────"))
+	sb.WriteString("\n")
+
+	if report.HasUncommitted {
+		sb.WriteString(Colors.Warning.Render("  ⚠ 有未提交的修改，已跳过"))
+		sb.WriteString("\n")
+		return sb.String()
+	}
+
+	if len(report.BranchResults) == 0 {
+		sb.WriteString(Colors.Muted.Render("  无本地分支"))
+		sb.WriteString("\n")
+		return sb.String()
+	}
+
+	// 表头
+	sb.WriteString(fmt.Sprintf("  %-18s | %-10s | %-20s | %-15s | %s\n",
+		Colors.Header.Render("分支"),
+		Colors.Header.Render("状态"),
+		Colors.Header.Render("提交时间"),
+		Colors.Header.Render("作者"),
+		Colors.Header.Render("提交消息")))
+
+	// 分支详情
+	for _, result := range report.BranchResults {
+		// 分支名
+		branchName := padRight(result.Branch, colBranchWidth)
+
+		// 状态
+		statusText := "✓ 已更新"
+		statusColor := Colors.Success
+		if !result.Success {
+			statusText = "✗ 失败"
+			statusColor = Colors.Error
+		} else if result.Output != "" && strings.Contains(result.Output, "Already up to date") {
+			statusText = "已是最新"
+			statusColor = Colors.Muted
+		}
+		statusStr := statusColor.Render(padRight(statusText, colStatusWidth))
+
+		// 时间和作者
+		var timeStr, authorStr, subjectStr string
+		if result.LastCommit != nil {
+			time := result.LastCommit.Time
+			if len(time) > 19 {
+				time = time[:19]
+			}
+			timeStr = padRight(time, colTimeWidth)
+
+			author := result.LastCommit.Author
+			if len(author) > colAuthorWidth-3 {
+				author = author[:colAuthorWidth-3] + "..."
+			}
+			authorStr = padRight(author, colAuthorWidth)
+
+			subject := result.LastCommit.Subject
+			if len(subject) > colSubjectWidth-3 {
+				subject = subject[:colSubjectWidth-3] + "..."
+			}
+			subjectStr = subject
+		} else {
+			timeStr = padRight("", colTimeWidth)
+			authorStr = padRight("", colAuthorWidth)
+			subjectStr = ""
+		}
+
+		// 组装行
+		row := fmt.Sprintf("  %s | %s | %s | %s | %s",
+			FormatBranch(branchName),
+			statusStr,
+			Colors.Muted.Render(timeStr),
+			Colors.Muted.Render(authorStr),
+			Colors.Muted.Render(subjectStr))
+		sb.WriteString(row)
+		sb.WriteString("\n")
+	}
+
+	return sb.String()
+}
+
+// BuildSummary 构建最终汇总简报
 func BuildSummary(summary models.Summary) string {
 	var sb strings.Builder
 
-	// 标题
-	sb.WriteString(Colors.Header.Render("═ 批量更新简报 ═"))
+	sb.WriteString("\n")
+	sb.WriteString(Colors.Header.Render("═ 更新完成 ═"))
 	sb.WriteString("\n\n")
 
 	// 统计概览
@@ -22,96 +120,30 @@ func BuildSummary(summary models.Summary) string {
 		summary.TotalRepos, summary.ProcessedRepos, summary.SkippedRepos,
 		summary.TotalBranches, summary.SuccessBranches, summary.FailedBranches))
 
-	sb.WriteString("\n")
-	sb.WriteString(Colors.Header.Render("─ 仓库详情 ─"))
-	sb.WriteString("\n\n")
-
-	for _, repo := range summary.RepoReports {
-		// 仓库标题
-		sb.WriteString(FormatRepoName(repo.RepoName))
-		sb.WriteString(" ")
-		sb.WriteString(Colors.Muted.Render(fmt.Sprintf("(%s)", repo.RepoPath)))
-		sb.WriteString("\n\n")
-
-		if repo.HasUncommitted {
-			sb.WriteString(Colors.Warning.Render("  ⚠ 有未提交的修改，已跳过"))
-			sb.WriteString("\n\n")
-			continue
-		}
-
-		if len(repo.BranchResults) == 0 {
-			sb.WriteString(Colors.Muted.Render("  无本地分支"))
-			sb.WriteString("\n\n")
-			continue
-		}
-
-		// 表头
-		sb.WriteString(Colors.Header.Render("  分支"))
-		sb.WriteString("  | ")
-		sb.WriteString(Colors.Header.Render("状态"))
-		sb.WriteString(" | ")
-		sb.WriteString(Colors.Header.Render("提交时间"))
-		sb.WriteString("       | ")
-		sb.WriteString(Colors.Header.Render("作者"))
-		sb.WriteString("       | ")
-		sb.WriteString(Colors.Header.Render("提交消息"))
+	if summary.FailedBranches > 0 {
 		sb.WriteString("\n")
-
-		// 表头分隔线
-		sb.WriteString(Colors.Muted.Render("  ──────┼─────────┼──────────────────────┼─────────────────┼──────────────────────────────"))
-		sb.WriteString("\n")
-
-		// 分支详情
-		for _, result := range repo.BranchResults {
-			// 分支名
-			branchStr := fmt.Sprintf("  %-12s", FormatBranch(result.Branch))
-			sb.WriteString(branchStr)
-			sb.WriteString(" | ")
-
-			// 状态
-			statusStr := "✓ 已更新"
-			if !result.Success {
-				statusStr = Colors.Error.Render("✗ 失败")
-			} else if result.Output != "" && strings.Contains(result.Output, "Already up to date") {
-				statusStr = Colors.Muted.Render("已是最新")
-			}
-			sb.WriteString(fmt.Sprintf(" %-8s", statusStr))
-			sb.WriteString(" | ")
-
-			// 提交信息
-			if result.LastCommit != nil {
-				// 时间（只显示日期部分）
-				timeStr := result.LastCommit.Time
-				if len(timeStr) > 19 {
-					timeStr = timeStr[:19]
-				}
-				sb.WriteString(Colors.Muted.Render(fmt.Sprintf(" %-20s", timeStr)))
-				sb.WriteString(" | ")
-
-				// 作者（截断过长名字）
-				author := result.LastCommit.Author
-				if len(author) > 15 {
-					author = author[:12] + "..."
-				}
-				sb.WriteString(Colors.Muted.Render(fmt.Sprintf(" %-15s", author)))
-				sb.WriteString(" | ")
-
-				// 提交消息（截断过长消息）
-				subject := result.LastCommit.Subject
-				if len(subject) > 28 {
-					subject = subject[:25] + "..."
-				}
-				sb.WriteString(Colors.Muted.Render(fmt.Sprintf(" %s", subject)))
-			} else {
-				sb.WriteString(Colors.Muted.Render("                      |                 | "))
-			}
-
-			sb.WriteString("\n")
-		}
+		sb.WriteString(Colors.Error.Render("⚠ 有失败的分支，请检查上方输出"))
 		sb.WriteString("\n")
 	}
 
 	return sb.String()
+}
+
+// BuildProgressWithStatus 构建带状态的进度条
+func BuildProgressWithStatus(current, total int, width int) string {
+	if total == 0 {
+		return ""
+	}
+
+	percent := float64(current) / float64(total)
+	filled := int(percent * float64(width))
+	if filled > width {
+		filled = width
+	}
+	empty := width - filled
+
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", empty)
+	return Colors.Info.Render(bar) + Colors.Muted.Render(fmt.Sprintf(" %d/%d (%.0f%%)", current, total, percent*100))
 }
 
 // BuildSkippedMessage 构建跳过提示信息
@@ -131,4 +163,13 @@ func BuildCompletionMessage(success, failed, skipped int) string {
 		parts = append(parts, Colors.Warning.Render(fmt.Sprintf("⚠ %d 个仓库被跳过", skipped)))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// padRight 右侧填充字符串到指定宽度（忽略 ANSI 转义序列）
+func padRight(s string, width int) string {
+	actualLen := len(s)
+	if actualLen >= width {
+		return s
+	}
+	return s + strings.Repeat(" ", width-actualLen)
 }

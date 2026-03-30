@@ -21,8 +21,8 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "batch_git_pull",
-	Short: "批量更新二级目录下的 Git 仓库",
-	Long:  `依次进入指定目录下的所有二级目录，检查 Git 仓库状态并更新每个本地分支。`,
+	Short: "批量更新 Git 仓库",
+	Long:  `依次进入指定目录下的所有子目录，检查 Git 仓库状态并更新每个本地分支。`,
 	Run:   runBatchPull,
 }
 
@@ -48,7 +48,7 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 	}
 
 	if len(repos) == 0 {
-		fmt.Println(ui.FormatWarning("未找到任何二级目录"))
+		fmt.Println(ui.FormatWarning("未找到任何子目录"))
 		return
 	}
 
@@ -77,19 +77,36 @@ func runBatchPull(cmd *cobra.Command, args []string) {
 	}
 	fmt.Println()
 
-	// 创建更新器
+	// 创建更新器（实时输出每个仓库的报告）
+	total := len(gitRepos)
+	current := 0
+	lastBranch := ""
+
 	up := updater.NewUpdater(
 		func(current, total int) {
-			fmt.Print("\r" + ui.BuildProgressBar(current, total, 30))
+			// 进度回调
 		},
 		func(phase, repo, branch string) {
-			fmt.Print("\r" + ui.BuildProgressInfo(phase, repo, branch))
+			// 只在分支变化时显示（避免重复显示同一分支）
+			if lastBranch != branch {
+				lastBranch = branch
+				fmt.Printf("  [%d/%d] %-20s → %s\n", current+1, total, ui.FormatRepoName(repo), ui.FormatBranch(branch))
+			}
+		},
+		func(report models.RepoReport) {
+			current++
+			lastBranch = "" // 重置分支追踪
+			// 显示仓库报告标题
+			fmt.Printf("\n[%d/%d] ", current, total)
+			fmt.Println(ui.FormatInfo(fmt.Sprintf("完成仓库：%s", report.RepoName)))
+			// 实时显示单个仓库报告
+			fmt.Print(ui.BuildRepoReport(report))
 		},
 	)
 
 	// 执行更新
 	summary := up.UpdateAll(gitRepos)
 
-	fmt.Println("\n")
+	// 显示汇总
 	fmt.Println(ui.BuildSummary(summary))
 }
